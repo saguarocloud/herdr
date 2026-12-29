@@ -3881,6 +3881,18 @@
           },
           "type": "object"
         },
+        "ServerSshAgentAdoptParams": {
+          "properties": {
+            "socket_path": {
+              "description": "Absolute agent socket on the server's host. It outlives this API connection, and is used\nonly when the session's current agent no longer accepts connections.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "socket_path"
+          ],
+          "type": "object"
+        },
         "ServerSshAgentRegisterParams": {
           "properties": {
             "socket_path": {
@@ -4753,6 +4765,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/ServerSshAgentRegisterParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "server.ssh_agent.adopt",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/ServerSshAgentAdoptParams"
             }
           },
           "required": [

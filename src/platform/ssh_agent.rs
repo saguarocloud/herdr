@@ -143,6 +143,37 @@ impl SshAgentRegistry {
             id,
         })
     }
+
+    /// Replaces a dead session agent with one from a local attachment. Unlike a lease, the agent
+    /// stays selected after that client detaches, because it belongs to the login, not the client.
+    pub(crate) fn adopt(&self, path: PathBuf) -> io::Result<()> {
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("SSH agent registry poisoned"))?;
+        if !path.is_absolute() || path == state.path {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "SSH agent must be an absolute path to another socket",
+            ));
+        }
+        // Follows the published link, so whichever agent panes can reach now is kept.
+        if live_socket(&state.path) {
+            return Ok(());
+        }
+        if !live_socket(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "SSH agent must be a live, user-owned socket",
+            ));
+        }
+        let previous = state.fallback.replace(path);
+        if let Err(error) = state.publish(Instant::now()) {
+            state.fallback = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 impl State {
@@ -285,6 +316,79 @@ mod tests {
             );
             drop(registry);
         }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn adoption_replaces_a_dead_agent_and_outlives_the_client() {
+        let directory =
+            std::env::temp_dir().join(format!("herdr-agent-adopt-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let stable = directory.join("agent");
+        let old = directory.join("old");
+        let new = directory.join("new");
+        let other = directory.join("other");
+        let old_listener = UnixListener::bind(&old).unwrap();
+        let _new_listener = UnixListener::bind(&new).unwrap();
+        let _other_listener = UnixListener::bind(&other).unwrap();
+        let registry = SshAgentRegistry::new(stable.clone(), Some(old.clone())).unwrap();
+
+        registry.adopt(new.clone()).unwrap();
+        assert_eq!(
+            fs::read_link(&stable).unwrap(),
+            old,
+            "a working agent must not be displaced"
+        );
+
+        // A later login leaves the old launchd socket file behind with nothing listening.
+        drop(old_listener);
+        assert!(usable_socket(&old));
+        registry.adopt(new.clone()).unwrap();
+        assert_eq!(fs::read_link(&stable).unwrap(), new);
+
+        // The adopted agent is still selected once an overlapping remote attachment ends.
+        drop(registry.register(other).unwrap());
+        assert_eq!(fs::read_link(&stable).unwrap(), new);
+        drop(registry);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn adoption_does_not_displace_a_working_forwarded_agent() {
+        let directory =
+            std::env::temp_dir().join(format!("herdr-agent-adopt-fwd-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let stable = directory.join("agent");
+        let forwarded = directory.join("forwarded");
+        let local = directory.join("local");
+        let _forwarded_listener = UnixListener::bind(&forwarded).unwrap();
+        let _local_listener = UnixListener::bind(&local).unwrap();
+        let registry = SshAgentRegistry::new(stable.clone(), None).unwrap();
+        let lease = registry.register(forwarded.clone()).unwrap();
+        registry.adopt(local).unwrap();
+        assert_eq!(fs::read_link(&stable).unwrap(), forwarded);
+        drop(lease);
+        drop(registry);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn adoption_rejects_unusable_agents() {
+        let directory =
+            std::env::temp_dir().join(format!("herdr-agent-adopt-bad-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let stable = directory.join("agent");
+        let dead = directory.join("dead");
+        drop(UnixListener::bind(&dead).unwrap());
+        let registry = SshAgentRegistry::new(stable.clone(), None).unwrap();
+        for path in [PathBuf::from("relative"), dead, stable.clone()] {
+            assert_eq!(
+                registry.adopt(path).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert!(fs::symlink_metadata(&stable).is_err());
+        drop(registry);
         fs::remove_dir_all(directory).unwrap();
     }
 

@@ -953,6 +953,13 @@ impl App {
                     "SSH agent registration requires a persistent local JSON API connection",
                 );
             }
+            Method::ServerSshAgentAdopt(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "connection_local_only",
+                    "SSH agent adoption requires the local JSON API",
+                );
+            }
             Method::ServerLiveHandoff(_) => {
                 let response = ErrorResponse {
                     id: request.id,

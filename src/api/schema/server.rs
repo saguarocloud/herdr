@@ -20,6 +20,13 @@ pub struct ServerSshAgentRegisterParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ServerSshAgentAdoptParams {
+    /// Absolute agent socket on the server's host. It outlives this API connection, and is used
+    /// only when the session's current agent no longer accepts connections.
+    pub socket_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ServerCapabilities {
     pub live_handoff: bool,
     #[serde(default)]

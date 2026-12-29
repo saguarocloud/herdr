@@ -55,6 +55,8 @@ pub enum Method {
     ServerReloadConfig(EmptyParams),
     #[serde(rename = "server.ssh_agent.register")]
     ServerSshAgentRegister(ServerSshAgentRegisterParams),
+    #[serde(rename = "server.ssh_agent.adopt")]
+    ServerSshAgentAdopt(ServerSshAgentAdoptParams),
     #[serde(rename = "server.agent_manifests")]
     ServerAgentManifests(EmptyParams),
     #[serde(rename = "server.reload_agent_manifests")]
