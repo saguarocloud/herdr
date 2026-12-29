@@ -33,6 +33,8 @@ mod loop_config;
 mod notifications;
 mod shell;
 mod shell_runtime;
+#[cfg(unix)]
+mod ssh_agent;
 mod startup;
 mod state;
 mod terminal_geometry;
@@ -254,6 +256,12 @@ fn run_client_with_mode(
             ));
         }
     };
+
+    // A remote client's agent lives on this machine, not the server's; its bridge registers one.
+    #[cfg(unix)]
+    if initial_stream.is_some() && !is_remote_client_process() {
+        ssh_agent::offer_to_local_session();
+    }
 
     // Get one coherent geometry snapshot before raw mode changes the terminal.
     let (cols, rows, cell_width_px, cell_height_px, exact_cell_size) =

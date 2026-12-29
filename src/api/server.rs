@@ -392,15 +392,7 @@ fn handle_connection_with_stop(
                 Err(error) => {
                     return write_text_line_allow_disconnect(
                         &mut stream,
-                        &error_response_json(
-                            request_id,
-                            if error.kind() == io::ErrorKind::InvalidInput {
-                                "invalid_ssh_agent"
-                            } else {
-                                "ssh_agent_unavailable"
-                            },
-                            error.to_string(),
-                        ),
+                        &ssh_agent_error_json(request_id, &error),
                     )
                 }
             };
@@ -424,6 +416,20 @@ fn handle_connection_with_stop(
                 }
             }
             Ok(())
+        }
+        #[cfg(unix)]
+        Method::ServerSshAgentAdopt(params) => {
+            let adopted = ssh_agents
+                .ok_or_else(|| io::Error::other("SSH agent adoption is unavailable"))
+                .and_then(|registry| registry.adopt(PathBuf::from(params.socket_path)));
+            let response = match adopted {
+                Ok(()) => serde_json::to_string(&SuccessResponse {
+                    id: request_id.clone(),
+                    result: ResponseResult::Ok {},
+                })?,
+                Err(error) => ssh_agent_error_json(request_id.clone(), &error),
+            };
+            finish_wait_response(&mut stream, Some(response), &request_id, method, changes_ui)
         }
         Method::EventsSubscribe(params) => {
             let result = stream_subscriptions(
@@ -519,6 +525,16 @@ fn handle_connection_with_stop(
     }
 }
 
+#[cfg(unix)]
+fn ssh_agent_error_json(request_id: String, error: &io::Error) -> String {
+    let code = if error.kind() == io::ErrorKind::InvalidInput {
+        "invalid_ssh_agent"
+    } else {
+        "ssh_agent_unavailable"
+    };
+    error_response_json(request_id, code, error.to_string())
+}
+
 fn finish_wait_response(
     stream: &mut LocalStream,
     response: Option<String>,
@@ -608,6 +624,7 @@ pub(crate) fn api_method_name(method: &Method) -> &'static str {
         Method::ServerLiveHandoff(_) => "server.live_handoff",
         Method::ServerReloadConfig(_) => "server.reload_config",
         Method::ServerSshAgentRegister(_) => "server.ssh_agent.register",
+        Method::ServerSshAgentAdopt(_) => "server.ssh_agent.adopt",
         Method::ServerAgentManifests(_) => "server.agent_manifests",
         Method::ServerReloadAgentManifests(_) => "server.reload_agent_manifests",
         Method::NotificationShow(_) => "notification.show",
@@ -1229,6 +1246,52 @@ mod tests {
         drop(client);
         worker.join().unwrap();
         assert!(!stable.exists());
+        drop(registry);
+        fs::remove_file(api_path).unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn adopted_ssh_agent_outlives_the_api_connection() {
+        let directory = unique_test_path("agent-adopt");
+        fs::create_dir(&directory).unwrap();
+        let agent = directory.join("upstream");
+        let _agent = UnixListener::bind(&agent).unwrap();
+        let stable = directory.join("stable");
+        let registry =
+            crate::platform::ssh_agent::SshAgentRegistry::new(stable.clone(), None).unwrap();
+        let (mut client, server, api_path) = local_stream_pair("agent-adopt-api");
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let worker_registry = registry.clone();
+        let worker = std::thread::spawn(move || {
+            handle_connection_with_stop(
+                server,
+                &tx,
+                &EventHub::default(),
+                &Arc::new(AtomicBool::new(true)),
+                None,
+                None,
+                Some(&worker_registry),
+            )
+            .unwrap();
+        });
+        write_json_line(
+            &mut client,
+            &Request {
+                id: "agent-adopt".into(),
+                method: Method::ServerSshAgentAdopt(
+                    crate::api::schema::ServerSshAgentAdoptParams {
+                        socket_path: agent.to_string_lossy().into_owned(),
+                    },
+                ),
+            },
+        )
+        .unwrap();
+        let response: SuccessResponse = serde_json::from_str(&read_line(&mut client)).unwrap();
+        assert!(matches!(response.result, ResponseResult::Ok {}));
+        drop(client);
+        worker.join().unwrap();
+        assert_eq!(fs::read_link(&stable).unwrap(), agent);
         drop(registry);
         fs::remove_file(api_path).unwrap();
         fs::remove_dir_all(directory).unwrap();
